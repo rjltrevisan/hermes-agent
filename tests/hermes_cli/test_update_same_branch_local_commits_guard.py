@@ -1,4 +1,5 @@
-"""Regression tests for ``_recover_same_branch_divergence``.
+"""Regression tests for the same-branch divergence path of
+``_reconcile_diverged_checkout``.
 
 Live incident (2026-08-23): a checkout on ``main`` (the update target
 itself, not a parked custom branch) had one local commit not yet pushed
@@ -10,10 +11,10 @@ ran ``git reset --hard origin/main`` — silently discarding the local
 commit with no tag, no stash, nothing. It was only recoverable via
 ``git reflog`` because the object happened not to be garbage collected yet.
 
-The fix (``_recover_same_branch_divergence``): before resetting, count
-commits on HEAD that ``origin/<branch>`` doesn't have. If there are any,
-merge instead (tagging HEAD first as a recovery anchor) and stop cleanly
-on conflict rather than ever discarding them.
+The fix: before resetting, count commits on HEAD that ``origin/<branch>``
+doesn't have. If there are any, merge instead (tagging HEAD first as a
+recovery anchor) and stop cleanly on conflict rather than ever discarding
+them.
 
 Note on the reset --hard branch (count == 0): for a full, non-shallow
 clone this is provably unreachable — ``merge --ff-only`` succeeding is
@@ -34,6 +35,7 @@ import subprocess
 
 import pytest
 
+from hermes_cli import main as hermes_main
 from hermes_cli import update_cmd
 
 
@@ -55,9 +57,10 @@ def _head_sha(cwd):
 
 
 @pytest.fixture()
-def origin_and_clone(tmp_path):
+def origin_and_clone(tmp_path, monkeypatch):
     """A real origin repo + local clone, both starting on ``main`` at the
-    same commit."""
+    same commit. ``hermes_cli.main.PROJECT_ROOT`` is pointed at the clone,
+    matching how ``_reconcile_diverged_checkout`` locates the checkout."""
     origin = tmp_path / "origin"
     origin.mkdir()
     _git(origin, "init", "-q", "-b", "main")
@@ -71,6 +74,7 @@ def origin_and_clone(tmp_path):
     _git(tmp_path, "clone", "-q", str(origin), str(clone))
     _git(clone, "config", "user.email", "test@example.com")
     _git(clone, "config", "user.name", "Test")
+    monkeypatch.setattr(hermes_main, "PROJECT_ROOT", clone)
     return origin, clone
 
 
@@ -94,9 +98,8 @@ def test_local_only_commit_is_merged_not_reset(origin_and_clone):
     _git(clone, "fetch", "-q", "origin", "main")
     assert _git(clone, "merge", "--ff-only", "origin/main", check=False).returncode != 0
 
-    ok = update_cmd._recover_same_branch_divergence(GIT, clone, "main")
+    update_cmd._reconcile_diverged_checkout(GIT, "main", local_sha)
 
-    assert ok is True
     # The local commit's content must still be reachable from HEAD.
     assert local_sha in _git(clone, "log", "--format=%H").stdout.splitlines()
     assert (clone / "local.txt").exists()
@@ -105,7 +108,7 @@ def test_local_only_commit_is_merged_not_reset(origin_and_clone):
 
 def test_merge_conflict_stops_cleanly_without_reset(origin_and_clone):
     """Local-only commit conflicts with upstream's change to the same
-    line: must abort the merge and report failure — never fall back to
+    line: must abort the merge and exit(1) — never fall back to
     reset --hard, which would still destroy the local commit."""
     origin, clone = origin_and_clone
 
@@ -119,9 +122,10 @@ def test_merge_conflict_stops_cleanly_without_reset(origin_and_clone):
     _git(clone, "fetch", "-q", "origin", "main")
     assert _git(clone, "merge", "--ff-only", "origin/main", check=False).returncode != 0
 
-    ok = update_cmd._recover_same_branch_divergence(GIT, clone, "main")
+    with pytest.raises(SystemExit) as exc:
+        update_cmd._reconcile_diverged_checkout(GIT, "main", local_sha)
+    assert exc.value.code == 1
 
-    assert ok is False
     # Local commit must still be exactly where it was — no reset occurred.
     assert _head_sha(clone) == local_sha
     # No merge left half-applied.
@@ -138,6 +142,7 @@ def test_local_only_commit_tags_a_recovery_anchor(origin_and_clone):
     (clone / "local.txt").write_text("local fix\n")
     _git(clone, "add", "local.txt")
     _git(clone, "commit", "-qm", "local fix")
+    local_sha = _head_sha(clone)
 
     (origin / "b.txt").write_text("upstream\n")
     _git(origin, "add", "b.txt")
@@ -146,7 +151,7 @@ def test_local_only_commit_tags_a_recovery_anchor(origin_and_clone):
     _git(clone, "fetch", "-q", "origin", "main")
 
     before_tags = set(_git(clone, "tag", "-l").stdout.split())
-    update_cmd._recover_same_branch_divergence(GIT, clone, "main")
+    update_cmd._reconcile_diverged_checkout(GIT, "main", local_sha)
     after_tags = set(_git(clone, "tag", "-l").stdout.split())
 
     new_tags = after_tags - before_tags

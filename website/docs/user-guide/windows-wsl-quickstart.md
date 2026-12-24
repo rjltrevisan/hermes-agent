@@ -309,7 +309,9 @@ That keeps the VM alive so the systemd-managed gateway stays running. On Windows
 
 ## GPU passthrough (local models)
 
-WSL2 supports **NVIDIA** GPUs natively since WSL kernel 5.10.43+ — install the standard NVIDIA driver on Windows (do **not** install a Linux NVIDIA driver inside WSL), and `nvidia-smi` inside WSL will see the GPU. From there, CUDA toolkits, `torch`, `vllm`, `sglang`, and `llama-server` build against the real GPU as usual.
+WSL2 supports **NVIDIA** GPUs starting with WSL kernel 5.10.43. Install the standard NVIDIA driver on Windows, **not** a Linux NVIDIA driver inside WSL.
+
+Run `nvidia-smi` inside WSL to check that it lists your GPU. If the shell reports `command not found`, try `/usr/lib/wsl/lib/nvidia-smi`. When checking GPU memory, Hermes's managed llama.cpp runtime looks for `nvidia-smi` on `PATH` first, then checks that full path automatically. You don't need to change `PATH` for Hermes if the full path works.
 
 AMD ROCm and Intel Arc support inside WSL2 is still evolving and outside Hermes's test matrix — it may work with current drivers but we don't have a recipe to recommend.
 
